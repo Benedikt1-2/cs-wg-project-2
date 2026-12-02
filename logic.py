@@ -86,7 +86,7 @@ UNITS = {"teaspoon": ("volume", 1), "tablespoon": ("volume", 3), "fluid ounce": 
          "ounce": ("weight", 1), "pound": ("weight", 16), "g": ("g", 1), "kg": ("g", 1000),
          "clove": ("clove", 1), "pinch": ("pinch", 1), "dash": ("dash", 1), "slice": ("slice", 1),
          "can": ("can", 1), "package": ("package", 1), "jar": ("jar", 1), "bunch": ("bunch", 1),
-         "stalk": ("stalk", 1), "sprig": ("sprig", 1)}
+         "stalk": ("stalk", 1), "sprig": ("sprig", 1), "head": ("head", 1), "bulb": ("bulb", 1), "stick": ("stick", 1)}
 UNIT_WORDS = {"tsp": "teaspoon", "tbsp": "tablespoon", "lb": "pound", "lbs": "pound", "oz": "ounce",
               "pinches": "pinch", "dashes": "dash", "bunches": "bunch"}
 SEP = " · "  # between the product and the recipes that need it
@@ -110,7 +110,9 @@ def _unit(text: str):
     pack = re.match(r"(\(\d+(?:\.\d+)? (?:fluid ounce|ounce|pound|g|ml)\) \w+?)(?:e?s)?\b\s*", text)
     if pack:  # '(8 ounce) package cream cheese': the package size belongs to the unit
         return pack.group(1), text[pack.end():]
-    m = re.match(r"(fluid ounces?|[a-z]+)\.?\s+", text, re.IGNORECASE)
+    # an optional size first: '2 large cloves garlic' -> unit 'clove'
+    m = re.match(r"(?:(?:extra[- ])?large|medium|small|heaping|level|scant|generous)?\s*(fluid ounces?|[a-z]+)\.?\s+",
+                 text, re.IGNORECASE)
     if m:
         word = m.group(1).lower()
         word = UNIT_WORDS.get(word, word)
@@ -139,8 +141,12 @@ def parse_item(text: str) -> dict:
     product, _, recipes = text.partition(SEP)
     amount, rest = _amount(product.strip())
     unit, rest = _unit(rest) if amount is not None else ("", rest)
-    return {"amount": amount, "unit": unit, "name": _clean_name(rest) or rest.strip(),
-            "recipes": [r for r in recipes.split(" + ") if r]}
+    name = re.sub(r"^of\s+", "", _clean_name(rest) or rest.strip())  # 'pinch of salt' -> 'salt'
+    *first, last = name.split() or [""]
+    single = last.lower()[:-2] if last.lower().endswith("es") and last.lower()[:-2] in UNITS else last.lower().rstrip("s")
+    if amount is not None and not unit and first and single in UNITS:  # '1 garlic clove' -> unit 'clove', 'garlic'
+        unit, name = single, " ".join(first)
+    return {"amount": amount, "unit": unit, "name": name, "recipes": [r for r in recipes.split(" + ") if r]}
 
 
 def _number(x: float) -> str:
@@ -185,16 +191,33 @@ def format_item(item: dict) -> str:
             unit = unit + ("es" if unit.endswith(("ch", "sh")) else "s")
         if unit:
             words.append(unit)
-    words.append(item["name"])
+    name = item["name"]
+    if item["amount"] is not None and item["amount"] > 1 and not item["unit"] and not name.endswith("s"):
+        name += "es" if name.endswith(("ch", "sh", "tomato", "potato")) else "s"  # '2 onion' -> '2 onions'
+    words.append(name)
     text = " ".join(words)
     return text + (SEP + " + ".join(item["recipes"]) if item["recipes"] else "")
 
 
+# Words that describe size, freshness or preparation but not WHICH product it is. They are ignored when comparing,
+# so 'large eggs' = 'eggs' and 'extra-virgin olive oil' = 'olive oil'. Words like 'red', 'dried' or 'unsalted'
+# are NOT in the list: a red onion is a different product than an onion.
+DESCRIPTIONS = {"large", "medium", "small", "jumbo", "extra", "fresh", "freshly", "chopped", "finely", "coarsely",
+                "roughly", "thinly", "minced", "diced", "sliced", "grated", "shredded", "crushed", "cubed", "halved",
+                "peeled", "packed", "softened", "melted", "virgin", "ground", "whole", "raw", "ripe", "about"}
+
+
+def product_key(name: str) -> str:
+    """'2 Large Eggs' style names -> a comparable key: 'Extra-virgin olive oil' -> 'olive oil', 'large eggs' -> 'egg'."""
+    words = re.sub(r"[^a-z ]", " ", name.lower()).split()  # 'extra-virgin' -> 'extra virgin'
+    words = [w for w in words if w not in DESCRIPTIONS]
+    words = [re.sub(r"(?<=\w{3})(?:es|s)$", "", w) for w in words]  # plural -> singular: 'tomatoes' -> 'tomato'
+    return " ".join(words)
+
+
 def _same_product(a: str, b: str) -> bool:
-    """'large eggs' and 'large egg' are the same product, 'olive oil' and 'olive oil' too."""
-    def norm(n):
-        return re.sub(r"(?<=\w{3})e?s\b", "", n.lower())
-    return norm(a) == norm(b)
+    """'large cloves garlic' and 'garlic', 'extra-virgin olive oil' and 'olive oil' are the same product."""
+    return product_key(a) != "" and product_key(a) == product_key(b)
 
 
 def _add(old: dict, new: dict) -> bool:
@@ -210,8 +233,9 @@ def _add(old: dict, new: dict) -> bool:
             return False  # e.g. '2 cloves garlic' and '1 teaspoon garlic': keep two lines
     elif new["amount"] is not None:  # 'salt' + '1 teaspoon salt' -> '1 teaspoon salt'
         old["amount"], old["unit"] = new["amount"], new["unit"]
-    if new["name"].endswith("s") and not old["name"].endswith("s"):
-        old["name"] = new["name"]  # keep the plural: '1 egg' + '2 eggs' -> '3 eggs'
+    # show the plainer name ('olive oil' instead of 'extra-virgin olive oil'), but keep a plural: '1 egg' + '2 eggs'
+    many = old["amount"] is not None and old["amount"] > 1 and not old["unit"]
+    old["name"] = min([old["name"], new["name"]], key=lambda n: (many and not n.endswith("s"), len(n)))
     old["recipes"] += [r for r in new["recipes"] if r not in old["recipes"]]
     return True
 

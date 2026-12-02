@@ -52,3 +52,11 @@ def test_shopping_keeps_different_products_apart():
                                                  "3 cloves garlic, minced"], "Carbonara")
     assert updates == {}
     assert inserts == ["1 teaspoon salt · Carbonara", "3 large eggs · Carbonara", "3 cloves garlic · Carbonara"]
+
+
+def test_shopping_merges_similar_names():
+    # size words, the order of unit and name and words like 'extra-virgin' don't make a different product
+    updates, inserts = logic.merge_shopping([], ["2 large cloves garlic, minced", "3 cloves garlic", "1 garlic clove",
+                                                 "¼ cup extra-virgin olive oil", "2 tablespoons olive oil",
+                                                 "1 onion, chopped", "1 large onion", "1 red onion"], "Pasta")
+    assert inserts == ["6 cloves garlic · Pasta", "⅜ cup olive oil · Pasta", "2 onions · Pasta", "1 red onion · Pasta"]
