@@ -162,8 +162,7 @@ with st.expander("🗓️ **Our week**", expanded=True):  # own box that can be 
                 rate_together(r, f"plan-{r['pos']}")
         if st.button("Add all ingredients to the shopping list"):
             for r in plan.to_dict("records"):
-                for i in r["ingredients"].split("; "):
-                    db.run("INSERT INTO shopping (item) VALUES (?)", (f"{i} ({r['name']})",))
+                db.add_to_shopping(r["ingredients"].split("; "), r["name"])
             st.toast("Added to the shopping list")
 
 learning = [p["name"] for p in at_table if models.get(p["id"]) is not None]
@@ -188,8 +187,7 @@ for r in cards.to_dict("records"):
 
         # every widget needs a unique key, otherwise Streamlit can't tell the buttons of different recipes apart
         if st.button("Add ingredients to shopping list", key=f"shop-{r['id']}"):
-            for i in r["ingredients"].split("; "):
-                db.run("INSERT INTO shopping (item) VALUES (?)", (f"{i} ({r['name']})",))
+            db.add_to_shopping(r["ingredients"].split("; "), r["name"])
             st.toast("Added to the shopping list")  # small pop-up message
 
         rate_together(r, f"rate-{r['id']}")

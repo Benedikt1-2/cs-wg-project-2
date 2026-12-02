@@ -72,3 +72,165 @@ def blockers(recipe: dict, people: list[dict]) -> list[str]:
             if re.search(rf"\b{re.escape(w)}(s|es)?\b", text):
                 out.append(f"{p['name']} doesn't like {w}")
     return out
+
+
+# ---------- Shopping list ----------
+# A list entry is stored as text: "3 tablespoons olive oil · Pesto Pasta + Risotto"
+#                                  amount  unit      name       which recipes need it
+# Entries for the same product are merged, so two recipes with olive oil give ONE line with the sum.
+
+FRACTIONS = {"¼": 0.25, "½": 0.5, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125, "⅜": 0.375, "⅝": 0.625, "⅞": 0.875}
+# unit -> (group, size in the group's smallest unit). Same group = can be added up, e.g. cups and tablespoons.
+UNITS = {"teaspoon": ("volume", 1), "tablespoon": ("volume", 3), "fluid ounce": ("volume", 6), "cup": ("volume", 48),
+         "pint": ("volume", 96), "quart": ("volume", 192), "ml": ("ml", 1), "l": ("ml", 1000),
+         "ounce": ("weight", 1), "pound": ("weight", 16), "g": ("g", 1), "kg": ("g", 1000),
+         "clove": ("clove", 1), "pinch": ("pinch", 1), "dash": ("dash", 1), "slice": ("slice", 1),
+         "can": ("can", 1), "package": ("package", 1), "jar": ("jar", 1), "bunch": ("bunch", 1),
+         "stalk": ("stalk", 1), "sprig": ("sprig", 1)}
+UNIT_WORDS = {"tsp": "teaspoon", "tbsp": "tablespoon", "lb": "pound", "lbs": "pound", "oz": "ounce",
+              "pinches": "pinch", "dashes": "dash", "bunches": "bunch"}
+SEP = " · "  # between the product and the recipes that need it
+
+
+def _amount(text: str):
+    """Reads an amount at the start: '1 ½ cups' -> (1.5, 'cups'), '1/2 cup' -> (0.5, 'cup'), 'salt' -> (None, 'salt')."""
+    # '1 1/2' or '1/2' first, then '1 ½', '½' or '2'
+    m = re.match(r"(?:(\d+)\s+)?(\d+/\d+)\s*", text) or re.match(r"(\d+(?:\.\d+)?)?\s*([¼½¾⅓⅔⅛⅜⅝⅞])?\s*", text)
+    whole, frac = m.group(1), m.group(2)
+    if whole is None and frac is None:
+        return None, text
+    value = float(whole or 0)
+    if frac:
+        value += FRACTIONS[frac] if frac in FRACTIONS else int(frac.split("/")[0]) / int(frac.split("/")[1])
+    return value, text[m.end():]
+
+
+def _unit(text: str):
+    """Reads a unit after the amount: 'tablespoons olive oil' -> ('tablespoon', 'olive oil')."""
+    pack = re.match(r"(\(\d+(?:\.\d+)? (?:fluid ounce|ounce|pound|g|ml)\) \w+?)(?:e?s)?\b\s*", text)
+    if pack:  # '(8 ounce) package cream cheese': the package size belongs to the unit
+        return pack.group(1), text[pack.end():]
+    m = re.match(r"(fluid ounces?|[a-z]+)\.?\s+", text, re.IGNORECASE)
+    if m:
+        word = m.group(1).lower()
+        word = UNIT_WORDS.get(word, word)
+        if word not in UNITS and word.endswith("s") and word[:-1] in UNITS:  # plural: 'cups' -> 'cup'
+            word = word[:-1]
+        if word in UNITS:
+            return word, text[m.end():]
+    return "", text
+
+
+def _clean_name(name: str) -> str:
+    """'olive oil, or as needed' -> 'olive oil', 'onion, finely chopped' -> 'onion', 'pepper (Optional)' -> 'pepper'."""
+    name = re.sub(r"\([^)]*\)", "", name)  # anything in brackets
+    name = name.split(" - ")[0]
+    # cut at a comma only if a preparation note follows ('skinless, boneless chicken' stays whole)
+    name = re.split(r",\s*(?=(?:\w+ly )?(?:chopped|diced|minced|sliced|peeled|cut|divided|softened|melted|beaten|"
+                    r"drained|rinsed|thawed|cubed|grated|shredded|crushed|halved|quartered|trimmed|seeded|pitted|"
+                    r"cooked|or|at|for|plus|room|to|as|such|optional)\b)", name, flags=re.IGNORECASE)[0]
+    name = re.sub(r"\b(?:or )?(?:to taste|as needed)\b.*", "", name)
+    return re.sub(r"\s+", " ", name).strip(" ,")
+
+
+def parse_item(text: str) -> dict:
+    """'2 tablespoons olive oil · Pesto Pasta' -> {'amount': 2.0, 'unit': 'tablespoon', 'name': 'olive oil',
+    'recipes': ['Pesto Pasta']}"""
+    product, _, recipes = text.partition(SEP)
+    amount, rest = _amount(product.strip())
+    unit, rest = _unit(rest) if amount is not None else ("", rest)
+    return {"amount": amount, "unit": unit, "name": _clean_name(rest) or rest.strip(),
+            "recipes": [r for r in recipes.split(" + ") if r]}
+
+
+def _number(x: float) -> str:
+    """2.0 -> '2', 1.5 -> '1 ½', 0.333 -> '⅓', 2.4 -> '2.4'"""
+    whole, rest = int(x), x - int(x)
+    for sign, value in FRACTIONS.items():
+        if abs(rest - value) < 0.02:
+            return f"{whole} {sign}" if whole else sign
+    if rest > 0.98:
+        return str(whole + 1)
+    return f"{round(x, 2):g}"
+
+
+def _is_nice(x: float) -> bool:
+    """True for amounts that read well: 3, 1 ½, ¾ (not 0.28)."""
+    rest = x - int(x)  # the part after the decimal point
+    return rest < 0.02 or rest > 0.98 or any(abs(rest - v) < 0.02 for v in FRACTIONS.values())
+
+
+def _readable(amount: float, unit: str) -> tuple[float, str]:
+    """0.28125 cup -> (4.5, 'tablespoon'): if an added-up amount reads badly, use a smaller unit of the same kind."""
+    if _is_nice(amount) or unit not in UNITS:
+        return amount, unit
+    group, size = UNITS[unit]
+    kitchen = ("cup", "tablespoon", "teaspoon", "pound", "ounce", "l", "ml", "kg", "g")  # units people cook with
+    smaller = sorted([(s, u) for u, (g, s) in UNITS.items() if g == group and s < size and u in kitchen], reverse=True)
+    for s, u in smaller:
+        if _is_nice(amount * size / s):
+            return amount * size / s, u
+    return amount, unit
+
+
+def format_item(item: dict) -> str:
+    """The opposite of parse_item: the dict back to one line of text."""
+    words = []
+    if item["amount"] is not None:
+        item = {**item}  # a copy, so the caller's dict stays as it is
+        item["amount"], item["unit"] = _readable(item["amount"], item["unit"])
+        words.append(_number(item["amount"]))
+        unit = item["unit"]
+        if unit and item["amount"] > 1 and unit not in ("ml", "l", "g", "kg"):  # plural
+            unit = unit + ("es" if unit.endswith(("ch", "sh")) else "s")
+        if unit:
+            words.append(unit)
+    words.append(item["name"])
+    text = " ".join(words)
+    return text + (SEP + " + ".join(item["recipes"]) if item["recipes"] else "")
+
+
+def _same_product(a: str, b: str) -> bool:
+    """'large eggs' and 'large egg' are the same product, 'olive oil' and 'olive oil' too."""
+    def norm(n):
+        return re.sub(r"(?<=\w{3})e?s\b", "", n.lower())
+    return norm(a) == norm(b)
+
+
+def _add(old: dict, new: dict) -> bool:
+    """Adds new into old if they are the same product in compatible units. Returns False if they don't fit."""
+    if not _same_product(old["name"], new["name"]):
+        return False
+    if old["amount"] is not None and new["amount"] is not None:
+        if old["unit"] == new["unit"]:
+            old["amount"] += new["amount"]
+        elif old["unit"] in UNITS and new["unit"] in UNITS and UNITS[old["unit"]][0] == UNITS[new["unit"]][0]:
+            old["amount"] += new["amount"] * UNITS[new["unit"]][1] / UNITS[old["unit"]][1]  # e.g. cup -> tablespoons
+        else:
+            return False  # e.g. '2 cloves garlic' and '1 teaspoon garlic': keep two lines
+    elif new["amount"] is not None:  # 'salt' + '1 teaspoon salt' -> '1 teaspoon salt'
+        old["amount"], old["unit"] = new["amount"], new["unit"]
+    if new["name"].endswith("s") and not old["name"].endswith("s"):
+        old["name"] = new["name"]  # keep the plural: '1 egg' + '2 eggs' -> '3 eggs'
+    old["recipes"] += [r for r in new["recipes"] if r not in old["recipes"]]
+    return True
+
+
+def merge_shopping(open_items: list[tuple], new_lines: list[str], recipe: str = "") -> tuple[dict, list[str]]:
+    """Adds new_lines to the open (not ticked) items of the shopping list and merges the same products.
+    open_items: [(id, text), ...] from the database. Returns ({id: new text} for entries that changed,
+    [texts of new entries])."""
+    entries = [[i, parse_item(t)] for i, t in open_items]
+    changed = set()  # python ids of the entries that got something added
+    for line in new_lines:
+        new = parse_item(line)
+        new["recipes"] = [recipe] if recipe else []
+        for entry in entries:
+            if _add(entry[1], new):
+                changed.add(id(entry))
+                break
+        else:  # no break: nothing to merge with -> a new entry
+            entries.append([None, new])
+    updates = {e[0]: format_item(e[1]) for e in entries if e[0] is not None and id(e) in changed}
+    inserts = [format_item(e[1]) for e in entries if e[0] is None]
+    return updates, inserts

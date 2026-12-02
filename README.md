@@ -73,4 +73,4 @@ for buttons and highlights. The fonts (Nunito, Fraunces) are loaded from Google 
 
 Parts of this app were written with Claude (Anthropic) in November and December 2026, based on an earlier version
 of the app: the explanatory comments, the recipe pipeline (`tools/make_recipe_csv.py` and the recipe parts of
-`views/cooking.py`), the course filter and the colour theme.
+`views/cooking.py`), the course filter, the colour theme and the merging of the shopping list (`logic.merge_shopping`).

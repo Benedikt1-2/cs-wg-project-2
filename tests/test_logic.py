@@ -36,3 +36,19 @@ def test_blockers():
     assert logic.blockers(steak, [vegan]) == ["Mira is vegan"]
     # 'chickpea' also blocks 'chickpeas', but 'egg' must not block 'eggplant'
     assert logic.blockers(curry, [picky]) == ["Oskar doesn't like chickpea"]
+
+
+def test_shopping_merges_same_product():
+    # olive oil from two recipes -> one line with the sum; cups are converted (1/4 cup = 4 tablespoons)
+    updates, inserts = logic.merge_shopping([(7, "1 tablespoon olive oil · Pesto Pasta")],
+                                            ["2 tablespoons olive oil", "¼ cup olive oil, or as needed"], "Risotto")
+    assert updates == {7: "7 tablespoons olive oil · Pesto Pasta + Risotto"}
+    assert inserts == []
+
+
+def test_shopping_keeps_different_products_apart():
+    # within one recipe: the two egg lines are added up, salt gets its amount, garlic in cloves stays alone
+    updates, inserts = logic.merge_shopping([], ["salt to taste", "1 teaspoon salt", "2 large eggs", "1 large egg",
+                                                 "3 cloves garlic, minced"], "Carbonara")
+    assert updates == {}
+    assert inserts == ["1 teaspoon salt · Carbonara", "3 large eggs · Carbonara", "3 cloves garlic · Carbonara"]

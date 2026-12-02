@@ -9,6 +9,8 @@ import sqlite3                 # Datenbank
 
 import pandas as pd            # Tabellenwerkzueg, pd als Abkürzung
 
+import logic
+
 # Where the database file lives: next to this file, unless the environment variable WG_DB says otherwise.
 # os.path.abspath(__file__) = full path of db.py, dirname = its folder.
 DB_PATH = os.environ.get("WG_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "wg.sqlite"))
@@ -97,3 +99,15 @@ def names() -> dict:
     m = members()
     # zip pairs the two columns element by element: (1, "Oskar"), (2, "Peer"), ... -> dict {1: "Oskar", ...}
     return dict(zip(m["id"], m["name"]))
+
+
+def add_to_shopping(lines: list[str], recipe: str = "") -> None:
+    """Puts items on the shopping list. The same product is merged with an open (not ticked) entry:
+    '1 tablespoon olive oil' + '2 tablespoons olive oil' -> '3 tablespoons olive oil'."""
+    recipe = recipe.replace(" + ", " & ").replace(logic.SEP, " ")  # keep the separators unambiguous
+    open_items = table("SELECT id, item FROM shopping WHERE done = 0")
+    updates, inserts = logic.merge_shopping(list(zip(open_items["id"], open_items["item"])), lines, recipe)
+    for item_id, text in updates.items():
+        run("UPDATE shopping SET item = ? WHERE id = ?", (text, int(item_id)))
+    for text in inserts:
+        run("INSERT INTO shopping (item) VALUES (?)", (text,))
