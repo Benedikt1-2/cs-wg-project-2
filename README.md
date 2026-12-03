@@ -71,6 +71,11 @@ for buttons and highlights. The fonts (Nunito, Fraunces) are loaded from Google 
 
 ## Use of AI
 
-Parts of this app were written with Claude (Anthropic) in November and December 2026, based on an earlier version
-of the app: the explanatory comments, the recipe pipeline (`tools/make_recipe_csv.py` and the recipe parts of
-`views/cooking.py`), the course filter, the colour theme and the merging of the shopping list (`logic.merge_shopping`).
+We used AI (Claude by Anthropic) throughout the project as a sparring partner and to review our code.
+Where code was written by AI alone, it is marked separately here:
+
+- `tools/make_recipe_csv.py`: the whole script that builds the recipe file from the Kaggle dataset
+- `logic.py`, section "Shopping list", and `add_to_shopping()` in `db.py`: merging the same products on the shopping list
+- `views/cooking.py`: loading the recipe file, the course filter and showing the recipe descriptions
+- `.streamlit/config.toml`: the colour theme
+- the explanatory comments in the code
